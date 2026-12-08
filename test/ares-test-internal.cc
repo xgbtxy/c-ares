@@ -5821,6 +5821,68 @@ TEST_F(LibraryTest, EbcdicSearchListAllBlanks) {
   EXPECT_EQ(nullptr, parts);
   EXPECT_EQ((size_t)0, n);
 }
+
+TEST_F(LibraryTest, DnsMultistringParseBufSliceBounds) {
+  ares_dns_multistring_t *strs = nullptr;
+  ares_buf_t             *buf  = nullptr;
+
+  /* NULL buffer must return ARES_EFORMERR without dereferencing. */
+  EXPECT_EQ(ARES_EFORMERR,
+            ares_dns_multistring_parse_buf(nullptr, 4, &strs, ARES_FALSE));
+  EXPECT_EQ(nullptr, strs);
+
+  /* Valid two-segment slice ("hi" + "!") followed by 4 trailing bytes that
+   * belong to a subsequent record and must remain unconsumed. */
+  const unsigned char valid_with_tail[] = {
+    2, 'h', 'i', 1, '!', 0xFF, 0xFE, 0xFD, 0xFC
+  };
+  buf = ares_buf_create_const(valid_with_tail, sizeof(valid_with_tail));
+  ASSERT_NE(nullptr, buf);
+  EXPECT_EQ(ARES_EBADRESP,
+            ares_dns_multistring_parse_buf(buf, 0, &strs, ARES_TRUE));
+  EXPECT_EQ(ARES_EBADRESP,
+            ares_dns_multistring_parse_buf(buf, sizeof(valid_with_tail) + 1,
+                                           &strs, ARES_TRUE));
+  EXPECT_EQ(ARES_SUCCESS,
+            ares_dns_multistring_parse_buf(buf, 5, &strs, ARES_TRUE));
+  ASSERT_NE(nullptr, strs);
+  EXPECT_EQ((size_t)2, ares_dns_multistring_cnt(strs));
+  size_t              combined_len = 0;
+  const unsigned char *combined =
+    ares_dns_multistring_combined(strs, &combined_len);
+  ASSERT_NE(nullptr, combined);
+  EXPECT_EQ((size_t)3, combined_len);
+  EXPECT_EQ(0, memcmp(combined, "hi!", 3));
+  EXPECT_EQ((size_t)4, ares_buf_len(buf));
+  ares_dns_multistring_destroy(strs);
+  strs = nullptr;
+  ares_buf_destroy(buf);
+
+  /* Overlong RFC 1035 character-string length (claims 5 bytes inside a
+   * 2-byte remaining_len slice) when the underlying buffer still holds
+   * trailing non-printable bytes from following records: must reject with
+   * ARES_EBADRESP rather than reading past remaining_len or misreporting
+   * ARES_EBADSTR on trailing data. */
+  const unsigned char overlong_with_tail[] = {
+    5, 'A', 0xFF, 'B', 'C', 'D', 'E', 'F'
+  };
+  buf = ares_buf_create_const(overlong_with_tail, sizeof(overlong_with_tail));
+  ASSERT_NE(nullptr, buf);
+  EXPECT_EQ(ARES_EBADRESP,
+            ares_dns_multistring_parse_buf(buf, 2, &strs, ARES_TRUE));
+  EXPECT_EQ(nullptr, strs);
+  /* Only the 1-byte length prefix was fetched before rejecting. */
+  EXPECT_EQ(sizeof(overlong_with_tail) - 1, ares_buf_len(buf));
+  ares_buf_destroy(buf);
+
+  /* Same slice-bound check when strs == NULL (validation/skip mode). */
+  buf = ares_buf_create_const(overlong_with_tail, sizeof(overlong_with_tail));
+  ASSERT_NE(nullptr, buf);
+  EXPECT_EQ(ARES_EBADRESP,
+            ares_dns_multistring_parse_buf(buf, 2, nullptr, ARES_FALSE));
+  EXPECT_EQ(sizeof(overlong_with_tail) - 1, ares_buf_len(buf));
+  ares_buf_destroy(buf);
+}
 #endif /* !CARES_SYMBOL_HIDING */
 
 }  // namespace test

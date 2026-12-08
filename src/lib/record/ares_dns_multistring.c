@@ -245,40 +245,48 @@ const unsigned char *
   return strs->cache_str;
 }
 
-ares_status_t ares_dns_multistring_parse_buf(ares_buf_t *buf,
-                                             size_t      remaining_len,
+ares_status_t ares_dns_multistring_parse_buf(ares_buf_t              *buf,
+                                             size_t                   remaining_len,
                                              ares_dns_multistring_t **strs,
-                                             ares_bool_t validate_printable)
+                                             ares_bool_t              validate_printable)
 {
   unsigned char len;
-  ares_status_t status   = ARES_EBADRESP;
-  size_t        orig_len = ares_buf_len(buf);
+  ares_status_t status = ARES_EBADRESP;
+  size_t        orig_len;
 
   if (buf == NULL) {
     return ARES_EFORMERR;
   }
 
-  if (remaining_len == 0) {
+  orig_len = ares_buf_len(buf);
+  if (remaining_len == 0 || remaining_len > orig_len) {
     return ARES_EBADRESP;
   }
 
   if (strs != NULL) {
     *strs = ares_dns_multistring_create();
     if (*strs == NULL) {
-      return ARES_ENOMEM;
+      return ARES_ENOMEM; /* LCOV_EXCL_LINE: OutOfMemory */
     }
   }
 
   while (orig_len - ares_buf_len(buf) < remaining_len) {
+    size_t consumed;
+
     status = ares_buf_fetch_bytes(buf, &len, 1);
     if (status != ARES_SUCCESS) {
       break; /* LCOV_EXCL_LINE: DefensiveCoding */
     }
 
+    consumed = orig_len - ares_buf_len(buf);
+    if ((size_t)len > remaining_len - consumed) {
+      status = ARES_EBADRESP;
+      break;
+    }
 
     /* When used by the _str() parser, it really needs to be validated to
      * be a valid printable ascii string.  Do that here */
-    if (len && validate_printable && ares_buf_len(buf) >= len) {
+    if (len && validate_printable) {
       size_t      mylen;
       const char *data = (const char *)ares_buf_peek(buf, &mylen);
       if (!ares_str_isprint(data, len)) {
